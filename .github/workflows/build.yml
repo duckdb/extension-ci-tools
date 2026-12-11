@@ -513,6 +513,28 @@ jobs:
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
           targets: x86_64-pc-windows-gnu
+      - name: Provide unzip for ccache
+        if: ${{ runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then
+            exit 0
+          fi
+          shim_dir="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$shim_dir"
+          cat > "$shim_dir/unzip" <<'EOF'
+          #!/bin/sh
+          set -e
+          if [ "$#" -ne 3 ] || [ "$2" != "-d" ]; then
+            echo "unzip shim: only 'unzip ARCHIVE -d DIR' is supported, got: $*" >&2
+            exit 2
+          fi
+          mkdir -p "$3"
+          exec "$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/tar.exe" -xf "$1" -C "$3"
+          EOF
+          chmod +x "$shim_dir/unzip"
+          echo "$shim_dir" >> "$GITHUB_PATH"
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
         with:
