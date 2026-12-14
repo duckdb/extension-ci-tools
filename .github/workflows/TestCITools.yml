@@ -12,6 +12,7 @@ on:
     paths-ignore:
       - '*.md'
       - '**/*.md'
+  merge_group:
   workflow_dispatch:
 
 concurrency:
@@ -196,3 +197,38 @@ jobs:
       vcpkg_binary_sources: ${{ github.event_name == 'push' && vars.VCPKG_BINARY_SOURCES || '' }}
       reduced_ci_mode: enabled
     secrets: inherit
+
+  summary:
+    name: Summary
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    needs:
+      - test-phase
+      - code-quality
+      - extension-template-capi
+      - extension-template-custom-runners
+      - extension-template-main
+      - extension-template-main-deploy
+      - test-deploy-prepare
+      - test-deploy
+      - extension-template-rust
+      - delta-extension-main
+    steps:
+      - name: Check required jobs
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          failed_or_cancelled=$(
+            jq -r '
+              to_entries[]
+              | select(.value.result == "failure" or .value.result == "cancelled")
+              | "\(.key): \(.value.result)"
+            ' <<<"$NEEDS_JSON"
+          )
+
+          if [[ -n "$failed_or_cancelled" ]]; then
+            echo "One or more required jobs failed or were cancelled."
+            echo "$failed_or_cancelled"
+            exit 1
+          fi
