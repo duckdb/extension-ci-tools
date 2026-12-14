@@ -395,6 +395,52 @@ class CIPhaseTest(unittest.TestCase):
                 ],
             )
 
+    def test_brew_install_updates_homebrew_and_retries_once(self):
+        class FailingInstallRunner(RecordingRunner):
+            def __init__(self, environ, failures):
+                super().__init__(environ)
+                self.failures = failures
+
+            def run(self, command, **kwargs):
+                super().run(command, **kwargs)
+                if "install" in command and self.failures > 0:
+                    self.failures -= 1
+                    raise subprocess.CalledProcessError(1, command)
+
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self.environment(directory, "macos", "osx_arm64")
+
+            healthy = FailingInstallRunner(environment, failures=0)
+            healthy.brew_install(["ninja", "automake"])
+            self.assertEqual(
+                [command for command, _ in healthy.commands],
+                [["brew", "install", "ninja", "automake"]],
+            )
+
+            stale = FailingInstallRunner(environment, failures=1)
+            with redirect_stdout(io.StringIO()):
+                stale.brew_install(["libomp"], brew=["arch", "-x86_64", "/usr/local/bin/brew"])
+            self.assertEqual(
+                [command for command, _ in stale.commands],
+                [
+                    ["arch", "-x86_64", "/usr/local/bin/brew", "install", "libomp"],
+                    ["arch", "-x86_64", "/usr/local/bin/brew", "update"],
+                    ["arch", "-x86_64", "/usr/local/bin/brew", "install", "libomp"],
+                ],
+            )
+
+            broken = FailingInstallRunner(environment, failures=2)
+            with redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError):
+                broken.brew_install(["unixodbc"])
+            self.assertEqual(
+                [command for command, _ in broken.commands],
+                [
+                    ["brew", "install", "unixodbc"],
+                    ["brew", "update"],
+                    ["brew", "install", "unixodbc"],
+                ],
+            )
+
     def test_json_inputs(self):
         self.assertEqual(
             test_environment('{"test_env_variables":{"TOKEN":12,"ENABLED":true}}'),
