@@ -351,6 +351,16 @@ class PhaseRunner:
     ) -> None:
         self.run([*self.retry_prefix(), *command], extra_env=extra_env)
 
+    def brew_install(self, packages: Sequence[str], *, brew: Sequence[str] = ("brew",)) -> None:
+        # Runner images ship Homebrew with auto-update disabled; an outdated brew can fail to pour
+        # newly published bottles, so update it and retry once.
+        try:
+            self.run([*brew, "install", *packages])
+        except subprocess.CalledProcessError:
+            print("brew install failed; updating Homebrew and retrying", flush=True)
+            self.run([*brew, "update"])
+            self.run([*brew, "install", *packages])
+
     def checkout(self) -> None:
         duckdb_repository = self.value("CI_DUCKDB_GIT_REPOSITORY")
         duckdb_ref = self.duckdb_ref()
@@ -656,16 +666,16 @@ class PhaseRunner:
         )
 
     def setup_macos(self) -> None:
-        self.run(["brew", "install", "ninja", "autoconf", "make", "libtool", "automake", "autoconf-archive"])
+        self.brew_install(["ninja", "autoconf", "make", "libtool", "automake", "autoconf-archive"])
         self.install_vcpkg()
         tools = self.value("CI_EXTRA_TOOLCHAINS")
         osx_arch = self.value("CI_OSX_BUILD_ARCH")
         if tool_enabled(tools, "rust") and osx_arch == "x86_64":
             self.run(["rustup", "target", "add", "x86_64-apple-darwin"])
         if tool_enabled(tools, "fortran"):
-            self.run(["brew", "install", "gcc"])
+            self.brew_install(["gcc"])
         if tool_enabled(tools, "parser_tools"):
-            self.run(["brew", "install", "bison", "flex"])
+            self.brew_install(["bison", "flex"])
         if tool_enabled(tools, "omp"):
             self.setup_macos_omp()
         if tool_enabled(tools, "unixodbc"):
@@ -683,10 +693,10 @@ class PhaseRunner:
                 f'arch -x86_64 /bin/bash -c "$(curl -fsSL {INTEL_HOMEBREW_INSTALLER})"',
                 shell=True,
             )
-            self.run(["arch", "-x86_64", "/usr/local/bin/brew", "install", "libomp"])
+            self.brew_install(["libomp"], brew=["arch", "-x86_64", "/usr/local/bin/brew"])
             prefix = "/usr/local/opt/libomp"
         else:
-            self.run(["brew", "install", "libomp"])
+            self.brew_install(["libomp"])
             prefix = "/opt/homebrew/opt/libomp"
         self.set_environment("LDFLAGS", f"-L{prefix}/lib")
         self.set_environment("CFLAGS", f"-I{prefix}/include")
@@ -703,7 +713,7 @@ class PhaseRunner:
         else:
             brew = "brew"
         self.run([brew, "config"])
-        self.run([brew, "install", "unixodbc"])
+        self.brew_install(["unixodbc"], brew=[brew])
         self.run([brew, "ls", "-v", "unixodbc"])
 
     def setup_windows(self) -> None:
