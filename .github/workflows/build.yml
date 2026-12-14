@@ -289,7 +289,7 @@ jobs:
           name: ${{ env.CI_PREBUILT_DUCKDB_ARTIFACT }}
           path: ${{ env.CI_PREBUILT_DUCKDB_PATH }}
       - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         continue-on-error: true
         with:
           max-size: 5GB
@@ -388,8 +388,10 @@ jobs:
       - name: Setup Rust
         if: ${{ matrix.toolchain == 'rust' }}
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - name: Update Homebrew
+        run: brew update
       - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         continue-on-error: true
         with:
           max-size: 5GB
@@ -495,30 +497,8 @@ jobs:
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
           targets: x86_64-pc-windows-gnu
-      - name: Provide unzip for ccache
-        if: ${{ runner.os == 'Windows' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if command -v unzip >/dev/null 2>&1; then
-            exit 0
-          fi
-          shim_dir="$RUNNER_TEMP/unzip-shim"
-          mkdir -p "$shim_dir"
-          cat > "$shim_dir/unzip" <<'EOF'
-          #!/bin/sh
-          set -e
-          if [ "$#" -ne 3 ] || [ "$2" != "-d" ]; then
-            echo "unzip shim: only 'unzip ARCHIVE -d DIR' is supported, got: $*" >&2
-            exit 2
-          fi
-          mkdir -p "$3"
-          exec "$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/tar.exe" -xf "$1" -C "$3"
-          EOF
-          chmod +x "$shim_dir/unzip"
-          echo "$shim_dir" >> "$GITHUB_PATH"
       - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           max-size: 5GB
           evict-old-files: job
@@ -623,7 +603,7 @@ jobs:
         with:
           targets: wasm32-unknown-emscripten
       - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         continue-on-error: true
         with:
           max-size: 5GB
@@ -753,7 +733,9 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install build prerequisites
-        run: brew install ninja
+        run: |
+          brew update
+          brew install ninja
       - name: Download DuckDB test binaries
         if: ${{ env.CI_PREBUILT_DUCKDB_SOURCE == 'workflow' && fromJSON(env.DUCKDB_TEST_ARTIFACTS)[matrix.duckdb_arch] != '' }}
         continue-on-error: true
