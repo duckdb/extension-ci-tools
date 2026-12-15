@@ -193,14 +193,6 @@ def resolve_duckdb_version(
 
 
 def duckdb_build_version(duckdb_version: str) -> str:
-    """The version DuckDB's build may take as its own; empty leaves the build to derive one.
-
-    DUCKDB_VERSION identifies the DuckDB checkout: its version when it has one, otherwise the
-    commit or the ref the workflow asked for. DuckDB's build takes the variable verbatim as its
-    version and names the directory of built extensions after it, while the binary it produces
-    looks for that directory with a leading "v". Given a commit, or a branch such as main, the two
-    differ, so no built extension can be loaded and every test that requires one is skipped.
-    """
     if STAGED_DUCKDB_VERSION_PATTERN.fullmatch(duckdb_version) is None:
         return ""
     return duckdb_version
@@ -305,7 +297,6 @@ class PhaseRunner:
         environment = self.env.copy()
         if extra_env:
             environment.update(extra_env)
-        # DuckDB's Makefile and CMake read DUCKDB_VERSION from the environment of any command
         if not duckdb_build_version(environment.get("DUCKDB_VERSION", "")):
             environment.pop("DUCKDB_VERSION", None)
         return environment
