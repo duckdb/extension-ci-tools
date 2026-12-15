@@ -22,6 +22,7 @@ from ci_phase import (  # noqa: E402
     duckdb_cli_artifact_name,
     duckdb_test_artifact_name,
     derive_duckdb_test_artifacts,
+    duckdb_build_version,
     duckdb_release_line,
     extra_dependencies,
     fetch_duckdb_tags,
@@ -478,6 +479,93 @@ class CIPhaseTest(unittest.TestCase):
             )
             self.assertIn("DUCKDB_VERSION=v2.0.0-alpha39940\n", docker_environment)
             self.assertIn(f"DUCKDB_COMMIT={commit}\n", docker_environment)
+
+            command_environment = runner.subprocess_environment(native_environment)
+            self.assertEqual(command_environment["DUCKDB_VERSION"], "v2.0.0-alpha39940")
+            self.assertEqual(command_environment["DUCKDB_COMMIT"], commit)
+
+    def test_duckdb_build_version_accepts_only_versions(self):
+        for version in (
+            "v2.0.0",
+            "v2.1.0-dev94275",
+            "v2.0.0-alpha39940",
+            "v2.0.0-rc2",
+        ):
+            with self.subTest(version=version):
+                self.assertEqual(duckdb_build_version(version), version)
+        for identity in (
+            "",
+            "0123456789abcdef0123456789abcdef01234567",
+            "0123456789",
+            "main",
+            "v2.0-cyanoptera",
+            "2.0.0",
+            "v2.0.0-dev",
+        ):
+            with self.subTest(identity=identity):
+                self.assertEqual(duckdb_build_version(identity), "")
+
+    def test_unversioned_duckdb_identity_is_not_the_build_version(self):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        for identity in (commit, "main"):
+            with self.subTest(identity=identity), tempfile.TemporaryDirectory() as directory:
+                env = self.environment(directory)
+                env.update({"DUCKDB_VERSION": identity, "DUCKDB_COMMIT": commit})
+                runner = RecordingRunner(env)
+
+                # CI keeps naming artifacts and caches after the checkout
+                self.assertEqual(runner.required("DUCKDB_VERSION"), identity)
+
+                native_environment = runner.build_environment()
+                self.assertEqual(native_environment["DUCKDB_VERSION"], "")
+                self.assertEqual(native_environment["DUCKDB_COMMIT"], commit)
+                self.assertEqual(native_environment["DUCKDB_GIT_VERSION"], commit)
+
+                for command_environment in (
+                    runner.subprocess_environment(),
+                    runner.subprocess_environment(native_environment),
+                    runner.subprocess_environment({"DUCKDB_VERSION": identity}),
+                ):
+                    self.assertNotIn("DUCKDB_VERSION", command_environment)
+                    self.assertEqual(command_environment["DUCKDB_COMMIT"], commit)
+
+                runner.create_docker_environment()
+                docker_environment = Path(directory, "docker_env.txt").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("DUCKDB_VERSION=\n", docker_environment)
+                self.assertIn(f"DUCKDB_COMMIT={commit}\n", docker_environment)
+
+    def test_commands_do_not_inherit_an_unversioned_duckdb_identity(self):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        report = [
+            sys.executable,
+            "-c",
+            "import os; print(os.environ.get('DUCKDB_VERSION', '<unset>'))",
+        ]
+        for identity, expected in (
+            (commit, "<unset>"),
+            ("v2.0.0-alpha39940", "v2.0.0-alpha39940"),
+        ):
+            with self.subTest(identity=identity), tempfile.TemporaryDirectory() as directory:
+                env = {**os.environ, **self.environment(directory)}
+                env.update({"DUCKDB_VERSION": identity, "DUCKDB_COMMIT": commit})
+                runner = PhaseRunner(env)
+
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(runner.capture(report), expected)
+                    reported = Path(directory, "reported")
+                    runner.run(
+                        [
+                            sys.executable,
+                            "-c",
+                            "import os, pathlib, sys; pathlib.Path(sys.argv[1]).write_text("
+                            "os.environ.get('DUCKDB_VERSION', '<unset>'))",
+                            str(reported),
+                        ],
+                        extra_env=runner.build_environment(),
+                    )
+                self.assertEqual(reported.read_text(encoding="utf-8"), expected)
 
     def test_duckdb_ref_falls_back_to_version(self):
         with tempfile.TemporaryDirectory() as directory:
