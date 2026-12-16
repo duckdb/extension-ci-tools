@@ -192,6 +192,12 @@ def resolve_duckdb_version(
         return fallback
 
 
+def duckdb_build_version(duckdb_version: str) -> str:
+    if STAGED_DUCKDB_VERSION_PATTERN.fullmatch(duckdb_version) is None:
+        return ""
+    return duckdb_version
+
+
 def duckdb_release_line(duckdb_version: str) -> str:
     match = STAGED_DUCKDB_VERSION_PATTERN.fullmatch(duckdb_version)
     if match is None:
@@ -285,6 +291,16 @@ class PhaseRunner:
     def enabled(self, name: str) -> bool:
         return is_true(self.value(name))
 
+    def subprocess_environment(
+        self, extra_env: Mapping[str, str] | None = None
+    ) -> dict[str, str]:
+        environment = self.env.copy()
+        if extra_env:
+            environment.update(extra_env)
+        if not duckdb_build_version(environment.get("DUCKDB_VERSION", "")):
+            environment.pop("DUCKDB_VERSION", None)
+        return environment
+
     def run(
         self,
         command: Sequence[str] | str,
@@ -293,9 +309,7 @@ class PhaseRunner:
         shell: bool = False,
         cwd: Path | None = None,
     ) -> None:
-        environment = self.env.copy()
-        if extra_env:
-            environment.update(extra_env)
+        environment = self.subprocess_environment(extra_env)
         print(f"+ {format_command(command)}", flush=True)
         options = {
             "check": True,
@@ -318,7 +332,7 @@ class PhaseRunner:
             command,
             check=True,
             cwd=cwd or self.workspace,
-            env=self.env.copy(),
+            env=self.subprocess_environment(),
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -766,7 +780,7 @@ class PhaseRunner:
     def build_environment(self) -> dict[str, str]:
         is_rtools = self.architecture in {"windows_amd64_rtools", "windows_amd64_mingw"}
         environment = {
-            "DUCKDB_VERSION": self.value("DUCKDB_VERSION"),
+            "DUCKDB_VERSION": duckdb_build_version(self.value("DUCKDB_VERSION")),
             "DUCKDB_COMMIT": self.value("DUCKDB_COMMIT"),
             "DUCKDB_PLATFORM": self.architecture,
             "DUCKDB_PLATFORM_RTOOLS": "1" if is_rtools else "0",
@@ -943,7 +957,7 @@ class PhaseRunner:
                 f"build/{self.value('CI_BUILD_TYPE')}/vcpkg_installed/{self.value('VCPKG_TARGET_TRIPLET')}"
             ),
             "OPENSSL_USE_STATIC_LIBS": "true",
-            "DUCKDB_VERSION": self.value("DUCKDB_VERSION"),
+            "DUCKDB_VERSION": duckdb_build_version(self.value("DUCKDB_VERSION")),
             "DUCKDB_COMMIT": self.value("DUCKDB_COMMIT"),
             "DUCKDB_PLATFORM": self.architecture,
             "DUCKDB_GIT_VERSION": self.duckdb_ref(),
