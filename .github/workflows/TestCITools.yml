@@ -47,6 +47,23 @@ jobs:
       ci_tools_version: ${{ github.sha }}
       extra_toolchains: 'python3'
 
+  code-quality-custom-runners:
+    name: Code Quality (custom runners)
+    uses: ./.github/workflows/_extension_code_quality.yml
+    with:
+      extension_name: quack
+      override_repository: duckdb/extension-template
+      override_ref: main
+      override_ci_tools_repository: ${{ github.repository }}
+      ci_tools_version: ${{ github.sha }}
+      extra_toolchains: 'python3'
+      runners: >-
+        ${{
+          github.repository_owner == 'duckdb'
+          && '{"linux_22_x64":"namespace-profile-linux-22-x64","linux_x64":"namespace-profile-linux-x64"}'
+          || '{}'
+        }}
+
   extension-template-capi:
     name: Extension template (C API)
     uses: ./.github/workflows/_extension_distribution.yml
@@ -205,6 +222,7 @@ jobs:
     needs:
       - test-phase
       - code-quality
+      - code-quality-custom-runners
       - extension-template-capi
       - extension-template-custom-runners
       - extension-template-main

@@ -33,6 +33,11 @@ on:
         type: string
         required: false
         default: "format;tidy"
+      runners:
+        description: JSON runner labels, e.g. the `runners` output of duckdb/duckdb-ci/detect-runners; format reads `linux_22_x64`, tidy reads `linux_x64`; GitHub-hosted runners when empty or a key is missing
+        type: string
+        required: false
+        default: "{}"
     secrets:
       GH_TOKEN:
         required: false
@@ -51,7 +56,7 @@ jobs:
   format-check:
     name: Format Check
     if: contains(inputs.format_checks, 'format')
-    runs-on: ubuntu-22.04
+    runs-on: ${{ fromJSON(inputs.runners || '{}').linux_22_x64 || 'ubuntu-22.04' }}
 
     env:
       CC: gcc-10
@@ -101,7 +106,7 @@ jobs:
   tidy-check:
     name: Tidy Check
     if: contains(inputs.format_checks, 'tidy')
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(inputs.runners || '{}').linux_x64 || 'ubuntu-24.04' }}
 
     env:
       CC: gcc
