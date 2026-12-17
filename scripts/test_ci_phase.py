@@ -2636,6 +2636,17 @@ endmacro()
                 )
                 self.assertEqual((workspace / ".ci/test-runtime.cmake").read_text(), "")
                 self.assertEqual(runner.env["CI_USE_TEST_BUNDLE"], "false")
+                self.assertIn("USE_MERGED_VCPKG_MANIFEST=1", source_build)
+                vcpkg = workspace.resolve() / ".ci/vcpkg-test-runtime"
+                if native == "true" or platform == "windows":
+                    checkout = commands.index(["git", "checkout", "pin"])
+                    self.assertLess(checkout, commands.index(source_build))
+                    self.assertEqual(
+                        Path(runner.env["VCPKG_TOOLCHAIN_PATH"]).resolve(),
+                        (vcpkg / "scripts/buildsystems/vcpkg.cmake").resolve(),
+                    )
+                else:
+                    self.assertNotIn(["git", "checkout", "pin"], commands)
 
     def test_nested_docker_workspace_runs_bundled_and_source_fallback_tests(self):
         for source in ("workflow", "disabled"):

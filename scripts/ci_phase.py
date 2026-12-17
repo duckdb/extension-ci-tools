@@ -608,9 +608,13 @@ class PhaseRunner:
             handle.write(f"\n# Injected Extension Config\n{config}\n")
         print(path.read_text(encoding="utf-8"))
 
-    def install_vcpkg(self) -> None:
-        installation = self.workspace / "local_vcpkg_installation"
-        installation.mkdir()
+    def install_vcpkg(self, installation: Path | None = None) -> None:
+        if installation is None:
+            installation = self.workspace / "local_vcpkg_installation"
+        elif installation.exists():
+            # a rerun outside CI: start from a fresh checkout
+            shutil.rmtree(installation)
+        installation.mkdir(parents=True)
         self.run(["cmake", "--version"])
         self.run(["git", "init"], cwd=installation)
         self.run(
@@ -620,7 +624,8 @@ class PhaseRunner:
         commit = self.required("CI_VCPKG_COMMIT")
         self.run(["git", "fetch", "origin", commit], cwd=installation)
         self.run(["git", "checkout", commit], cwd=installation)
-        self.run([str(installation / "bootstrap-vcpkg.sh")], cwd=installation)
+        bootstrap = "bootstrap-vcpkg.bat" if self.platform == "windows" else "bootstrap-vcpkg.sh"
+        self.run([str(installation / bootstrap)], cwd=installation)
         self.set_environment("VCPKG_ROOT", str(installation))
         self.set_environment(
             "VCPKG_TOOLCHAIN_PATH", str(installation / "scripts/buildsystems/vcpkg.cmake")
@@ -1299,13 +1304,30 @@ class PhaseRunner:
             self.set_environment("DUCKDB_PREBUILT_LIBRARY", "")
             self.set_environment("DUCKDB_PREBUILT_EXTENSIONS", "")
             self.set_environment("CI_USE_TEST_BUNDLE", "false")
+            # The test jobs have no vcpkg of their own at the workflow's commit: the Linux image's and the
+            # Windows runner's are older and lack the port versions the baseline names. The docker path needs
+            # none (build_linux builds its image at CI_VCPKG_COMMIT); macOS is left as it was
+            native = self.platform == "windows" or (
+                self.platform == "linux" and self.enabled("CI_LINUX_NATIVE_CONTAINER")
+            )
+            if native and self.value("CI_VCPKG_URL") and self.value("CI_VCPKG_COMMIT"):
+                # short on Windows, under RUNNER_TEMP
+                root = Path(self.value("RUNNER_TEMP") or self.workspace / ".ci")
+                self.install_vcpkg(root / "vcpkg-test-runtime")
             config = self.workspace / ".ci" / "test-runtime.cmake"
             config.parent.mkdir(parents=True, exist_ok=True)
             config.write_text("", encoding="utf-8")
+            # The runtime is DuckDB with the extension's test dependencies only: its vcpkg manifest is the one
+            # merged from what that build configures, not the extension's own, whose ports the runtime does not
+            # need and the runner's vcpkg may not have at the versions it asks for
             targets = [
                 self.required("CI_BUILD_TYPE"),
                 f"EXT_CONFIG={config}",
                 "EXTRA_EXTENSION_CONFIGS=",
+                "USE_MERGED_VCPKG_MANIFEST=1",
+                # the new-style build would sync only the extension configs' extensions, not the runtime's
+                # test dependencies, and take its manifest from those: keep the Makefile's merged manifest
+                "DUCKDB_NEW_EXTENSION_BUILD=",
             ]
             if self.platform == "windows":
                 self.build_windows(targets)
