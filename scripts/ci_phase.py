@@ -8,6 +8,7 @@ kept here so optional operations do not each become a top-level Actions step.
 from __future__ import annotations
 
 import argparse
+import ast
 import glob
 import hashlib
 import json
@@ -19,7 +20,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 import urllib.error
 import urllib.request
 
@@ -27,6 +28,8 @@ import urllib.request
 TRUE_VALUES = {"1", "true", "yes", "on"}
 DEFAULT_DUCKDB_REPOSITORY = "https://github.com/duckdb/duckdb.git"
 DEFAULT_PREBUILT_DUCKDB_BASE_URL = "https://duckdb-staging.duckdb.org"
+# run_extension_autoload_tests.py's default test flags, for a helper whose TEST_FLAGS cannot be read
+DEFAULT_BUNDLE_TEST_FLAGS = "--autoloading available --skip-compiled"
 PREBUILT_DUCKDB_ARTIFACTS = {
     "linux_amd64": "duckdb-static-libs-linux-amd64.tar.gz",
     "linux_arm64": "duckdb-static-libs-linux-arm64.tar.gz",
@@ -1390,20 +1393,136 @@ class PhaseRunner:
         ]
         if not json.loads(self.value("CI_EXTENSION_CONFIG_PATHS", "[]")):
             command.extend(["--test-root", test_path(self.workspace / "test")])
+        loads = self.built_extension_loads(repository, test_path, docker)
         environment["LOCAL_EXTENSION_REPO"] = test_path(repository)
-        if docker:
-            arguments = self.docker_arguments()
-            self.run(
-                [
-                    *arguments[:-1],
-                    "--env",
-                    f"LOCAL_EXTENSION_REPO={test_path(repository)}",
-                    arguments[-1],
-                    *command,
-                ]
+
+        def run_tests(arguments: Sequence[str]) -> None:
+            if docker:
+                docker_arguments = self.docker_arguments()
+                self.run(
+                    [
+                        *docker_arguments[:-1],
+                        "--env",
+                        f"LOCAL_EXTENSION_REPO={test_path(repository)}",
+                        docker_arguments[-1],
+                        *arguments,
+                    ]
+                )
+            else:
+                self.run(arguments, extra_env=environment)
+
+        if not loads:
+            run_tests(command)
+            return
+        # `require` under --autoloading only installs an autoloadable extension and leaves loading to autoload,
+        # which knows only the functions in DuckDB's own list of that extension's entries, a list that lags the
+        # extensions' main branches: load the extensions the configs built up front, so the tests see all of
+        # their functions
+        run_tests(
+            [*command, f"--test-flags={self.bundle_test_flags()} --on-init {shlex.quote(loads)}"]
+        )
+        if self.architecture != "linux_amd64":
+            return
+        # Loading up front skips the autoload of those extensions, so run the suite once more as before, without
+        # it, and report rather than fail
+        print("Running the extension tests once more with autoloading only (does not fail the job)", flush=True)
+        try:
+            run_tests(command)
+        except subprocess.CalledProcessError:
+            print(
+                "::warning title=Autoload-only extension tests failed::The tests passed with the built "
+                "extensions loaded up front but failed with autoloading alone. This may mean DuckDB's autoload "
+                "list lacks some of their entries or an autoload route is broken; see the output above.",
+                flush=True,
             )
-        else:
-            self.run(command, extra_env=environment)
+
+    def bundle_test_flags(self) -> str:
+        """The test flags run_extension_autoload_tests.py passes by default, which --test-flags replaces."""
+        helper = self.workspace / "duckdb/scripts/ci/run_extension_autoload_tests.py"
+        try:
+            for node in ast.parse(helper.read_text(encoding="utf-8")).body:
+                if isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "TEST_FLAGS" for target in node.targets
+                ):
+                    value = ast.literal_eval(node.value)
+                    if isinstance(value, str):
+                        return value
+        except (OSError, SyntaxError, ValueError) as error:
+            print(f"Could not read TEST_FLAGS from {helper}: {error}", flush=True)
+        print(f"Using the default test flags {DEFAULT_BUNDLE_TEST_FLAGS!r}", flush=True)
+        return DEFAULT_BUNDLE_TEST_FLAGS
+
+    def configured_extensions(self, test_path: Callable[[Path], str] = str, docker: bool = False) -> set[str]:
+        """The extensions the configs build, evaluated as DuckDB's build does (include(), conditions, DONT_BUILD),
+        dependencies without LOAD_TESTS included."""
+        resolution = self.workspace / "duckdb/extension/extension_config_resolution.cmake"
+        config = self.workspace / "extension_config.cmake"
+        if not resolution.is_file() or not config.is_file():
+            print(
+                f"Not loading extensions up front: {resolution.name} or {config.name} is missing "
+                "(DuckDB checkouts before the shared config resolution keep autoloading only)",
+                flush=True,
+            )
+            return set()
+        output = self.workspace / ".ci" / "built-extensions.json"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        exporter = self.workspace / "extension-ci-tools/scripts/export_built_extensions.cmake"
+        if not exporter.is_file():
+            if docker:
+                print(f"Not loading extensions up front: {exporter} is missing for the container", flush=True)
+                return set()
+            exporter = Path(__file__).resolve().parent / "export_built_extensions.cmake"
+        command = [
+            "cmake",
+            f"-DPROJECT_SOURCE_DIR={test_path(self.workspace / 'duckdb')}",
+            f"-DEXTENSION_CONFIGS={test_path(config)}",
+            f"-DCMAKE_SYSTEM_NAME={'Windows' if self.platform == 'windows' else 'Linux' if self.platform == 'linux' else 'Darwin'}",
+            f"-DMUSL_ENABLED={'1' if 'musl' in self.architecture else '0'}",
+            f"-DMINGW={'ON' if self.architecture.endswith(('_mingw', '_rtools')) else 'OFF'}",
+            f"-DOUTPUT_FILE={test_path(output)}",
+            "-P",
+            test_path(exporter) if docker else str(exporter),
+        ]
+        if docker:
+            # in the container the tests run in, with its environment
+            command = [*self.docker_arguments(), *command]
+        try:
+            # an evaluation, not a CI step: run it directly, in the environment the build and the tests see, so
+            # that conditions on it select what they select
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                cwd=self.workspace,
+                env=self.subprocess_environment(self.build_environment()),
+            )
+            if completed.returncode != 0:
+                print(
+                    f"Not loading extensions up front: could not evaluate {config}:\n{completed.stdout}{completed.stderr}",
+                    flush=True,
+                )
+                return set()
+            return set(json.loads(output.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as error:
+            print(f"Not loading extensions up front: could not evaluate {config}: {error}", flush=True)
+            return set()
+
+    def built_extension_loads(
+        self, repository: Path, test_path: Callable[[Path], str], docker: bool = False
+    ) -> str:
+        """LOAD statements for the extensions the configs build, by path in the test repository."""
+        statements = []
+        for name in sorted(self.configured_extensions(test_path, docker)):
+            files = sorted(repository.glob(f"*/{self.architecture}/{name}.duckdb_extension"))
+            if len(files) != 1:
+                print(
+                    f"Not loading {name} up front: {len(files)} builds of it in {repository}",
+                    flush=True,
+                )
+                continue
+            path = test_path(files[0]).replace("'", "''")
+            statements.append(f"LOAD '{path}';")
+        return " ".join(statements)
 
     def supports_test_bundle(self) -> bool:
         helper = self.workspace / "duckdb/scripts/ci/run_extension_autoload_tests.py"

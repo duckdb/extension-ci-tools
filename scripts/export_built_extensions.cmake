@@ -1,0 +1,75 @@
+# Prints, as a JSON array, the extensions that the extension configs build: every selected
+# duckdb_extension_load() call that is not DONT_BUILD, with LOAD_TESTS or without, following include()
+# and the configs' conditions as DuckDB's build does. Mirrors DuckDB's
+# scripts/ci/export_extension_test_config.cmake, which lists only the extensions whose tests run.
+#
+#   cmake -DPROJECT_SOURCE_DIR=<duckdb checkout> -DEXTENSION_CONFIGS=<a;b> -DOUTPUT_FILE=<file> -P export_built_extensions.cmake
+cmake_minimum_required(VERSION 3.20)
+
+if(NOT PROJECT_SOURCE_DIR OR NOT EXTENSION_CONFIGS OR NOT OUTPUT_FILE)
+    message(FATAL_ERROR "PROJECT_SOURCE_DIR, EXTENSION_CONFIGS and OUTPUT_FILE must be set")
+endif()
+
+set(CMAKE_CURRENT_SOURCE_DIR "${PROJECT_SOURCE_DIR}")
+set(DUCKDB_NEW_EXTENSION_BUILD_ENABLED FALSE)
+if(DEFINED ENV{DUCKDB_NEW_EXTENSION_BUILD} AND NOT "$ENV{DUCKDB_NEW_EXTENSION_BUILD}" STREQUAL "" AND NOT "$ENV{DUCKDB_NEW_EXTENSION_BUILD}" STREQUAL "0")
+    set(DUCKDB_NEW_EXTENSION_BUILD_ENABLED TRUE)
+endif()
+set(EXTENSION_CONFIG_BASE_DIR "${PROJECT_SOURCE_DIR}/.github/config/extensions")
+set(WASM_ENABLED 0)
+if(NOT DEFINED MUSL_ENABLED)
+    set(MUSL_ENABLED 0)
+endif()
+if(NOT DEFINED MINGW)
+    set(MINGW OFF)
+endif()
+set(EMSCRIPTEN OFF)
+set(WIN32 OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    set(WIN32 ON)
+endif()
+if(DEFINED ENV{BUILD_COMPLETE_EXTENSION_SET})
+    set(BUILD_COMPLETE_EXTENSION_SET "$ENV{BUILD_COMPLETE_EXTENSION_SET}")
+else()
+    set(BUILD_COMPLETE_EXTENSION_SET 1)
+endif()
+
+include("${PROJECT_SOURCE_DIR}/extension/extension_config_resolution.cmake")
+if(DEFINED ENV{SKIP_EXTENSIONS} AND NOT DEFINED SKIP_EXTENSIONS)
+    set(SKIP_EXTENSIONS "$ENV{SKIP_EXTENSIONS}")
+endif()
+
+set_property(GLOBAL PROPERTY BUILT_EXTENSIONS "")
+
+function(duckdb_extension_load NAME)
+    duckdb_parse_extension("${NAME}" EXT ${ARGN})
+    if(NOT EXT_SELECTED)
+        return()
+    endif()
+    # the first declaration of an extension wins, as in DuckDB's build
+    list(APPEND DUCKDB_EXTENSION_NAMES "${EXTENSION_NAME_LOWERCASE}")
+    set(DUCKDB_EXTENSION_NAMES "${DUCKDB_EXTENSION_NAMES}" PARENT_SCOPE)
+    if(EXT_DONT_BUILD)
+        return()
+    endif()
+    set_property(GLOBAL APPEND PROPERTY BUILT_EXTENSIONS "${EXTENSION_NAME_LOWERCASE}")
+endfunction()
+
+function(duckdb_extension_statically_link)
+endfunction()
+
+foreach(config IN LISTS EXTENSION_CONFIGS)
+    get_filename_component(config "${config}" ABSOLUTE BASE_DIR "${PROJECT_SOURCE_DIR}")
+    include("${config}")
+endforeach()
+
+get_property(names GLOBAL PROPERTY BUILT_EXTENSIONS)
+list(REMOVE_DUPLICATES names)
+set(json "")
+foreach(name IN LISTS names)
+    if(json)
+        string(APPEND json ",")
+    endif()
+    string(APPEND json "\"${name}\"")
+endforeach()
+file(WRITE "${OUTPUT_FILE}" "[${json}]\n")
