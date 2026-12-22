@@ -520,8 +520,8 @@ jobs:
         with:
           max-size: 5GB
           evict-old-files: job
-          key: duckdb-${{ needs.matrix.outputs.duckdb_release_line }}-${{ matrix.artifact_name }}
-          restore-keys: duckdb-${{ needs.matrix.outputs.duckdb_release_line }}-${{ matrix.artifact_name }}
+          key: duckdb-${{ needs.matrix.outputs.duckdb_release_line }}-${{ matrix.artifact_name }}-ccache-v2
+          restore-keys: duckdb-${{ needs.matrix.outputs.duckdb_release_line }}-${{ matrix.artifact_name }}-ccache-v2
           save: ${{ inputs.save_cache }}
       - name: Setup Rtools
         if: ${{ matrix.duckdb_arch == 'windows_amd64_rtools' || matrix.duckdb_arch == 'windows_amd64_mingw' }}
@@ -577,6 +577,10 @@ jobs:
       DUCKDB_VERSION: ${{ needs.matrix.outputs.duckdb_version }}
       DUCKDB_COMMIT: ${{ needs.matrix.outputs.duckdb_commit }}
       GEN: make
+      EMSCRIPTEN_VERSION: '6.0.9'
+      EM_CACHE: ${{ github.workspace }}/.cache/emscripten
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
       CI_PLATFORM: wasm
       DUCKDB_PLATFORM: ${{ matrix.duckdb_arch }}
       WASM_EXTENSIONS: 1
@@ -614,7 +618,27 @@ jobs:
       - name: Setup Emscripten
         uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
-          version: 6.0.9
+          version: ${{ env.EMSCRIPTEN_VERSION }}
+      - name: Activate cached Emscripten
+        shell: bash
+        run: |
+          sdk="$RUNNER_TOOL_CACHE/emsdk/$EMSCRIPTEN_VERSION/$(node -p process.arch)/emsdk-main"
+          "$sdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          source "$sdk/emsdk_env.sh"
+          for name in EMSDK EMSDK_NODE EMSDK_PYTHON SSL_CERT_FILE; do
+            if [[ -n "${!name:-}" ]]; then
+              printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
+            fi
+          done
+          printf '%s\n' "$sdk" "$sdk/upstream/emscripten" "$(dirname "$EMSDK_NODE")" >> "$GITHUB_PATH"
+      - name: Restore Emscripten cache
+        id: emscripten-cache
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.EM_CACHE }}
+          key: emscripten-v1-grouped-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-${{ matrix.artifact_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: emscripten-v1-grouped-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-${{ matrix.artifact_name }}-
       - name: Setup Rust
         if: ${{ matrix.toolchain == 'rust' }}
         uses: dtolnay/rust-toolchain@4d407b29186a635f0cc27475ef0bc0ae605a8866 # 1.86.0
@@ -626,8 +650,8 @@ jobs:
         with:
           max-size: 5GB
           evict-old-files: job
-          key: duckdb-${{ needs.matrix.outputs.duckdb_release_line }}-${{ matrix.artifact_name }}
-          restore-keys: duckdb-${{ needs.matrix.outputs.duckdb_release_line }}-${{ matrix.artifact_name }}
+          key: duckdb-${{ needs.matrix.outputs.duckdb_release_line }}-${{ matrix.artifact_name }}-emscripten-${{ env.EMSCRIPTEN_VERSION }}-ccache-v2
+          restore-keys: duckdb-${{ needs.matrix.outputs.duckdb_release_line }}-${{ matrix.artifact_name }}-emscripten-${{ env.EMSCRIPTEN_VERSION }}-ccache-v2
           save: ${{ inputs.save_cache }}
       - name: Configure
         run: python3 extension-ci-tools/scripts/ci_phase.py setup
@@ -639,6 +663,13 @@ jobs:
           vcpkg-commit: ${{ inputs.vcpkg_commit }}
           save-cache: ${{ inputs.save_cache }}
           cache-suffix: ${{ matrix.group_name }}-${{ matrix.container_name || matrix.duckdb_arch }}
+      - name: Save Emscripten cache
+        if: ${{ success() && inputs.save_cache && steps.emscripten-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.EM_CACHE }}
+          key: ${{ steps.emscripten-cache.outputs.cache-primary-key }}
       - name: Prepare extension artifact
         id: artifact
         run: python3 extension-ci-tools/scripts/ci_phase.py upload
@@ -653,7 +684,7 @@ jobs:
     name: Test Linux (${{ matrix.duckdb_arch }})
     continue-on-error: ${{ contains(format(';{0};', inputs.allow_failure_archs), format(';{0};', matrix.duckdb_arch)) }}
     needs: [matrix, build_linux]
-    if: ${{ !cancelled() && needs.matrix.outputs.test_linux != '' && needs.matrix.outputs.test_linux != '{"include":[]}' && needs.build_linux.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.skip_tests && needs.matrix.outputs.test_linux != '' && needs.matrix.outputs.test_linux != '{"include":[]}' && needs.build_linux.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     container:
       image: ${{ matrix.container }}
@@ -713,7 +744,7 @@ jobs:
     name: Test macOS (${{ matrix.duckdb_arch }})
     continue-on-error: ${{ contains(format(';{0};', inputs.allow_failure_archs), format(';{0};', matrix.duckdb_arch)) }}
     needs: [matrix, build_macos]
-    if: ${{ !cancelled() && needs.matrix.outputs.test_macos != '' && needs.matrix.outputs.test_macos != '{"include":[]}' && needs.build_macos.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.skip_tests && needs.matrix.outputs.test_macos != '' && needs.matrix.outputs.test_macos != '{"include":[]}' && needs.build_macos.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -777,7 +808,7 @@ jobs:
     name: Test Windows (${{ matrix.duckdb_arch }})
     continue-on-error: ${{ contains(format(';{0};', inputs.allow_failure_archs), format(';{0};', matrix.duckdb_arch)) }}
     needs: [matrix, build_windows]
-    if: ${{ !cancelled() && needs.matrix.outputs.test_windows != '' && needs.matrix.outputs.test_windows != '{"include":[]}' && needs.build_windows.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.skip_tests && needs.matrix.outputs.test_windows != '' && needs.matrix.outputs.test_windows != '{"include":[]}' && needs.build_windows.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

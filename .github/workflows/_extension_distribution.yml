@@ -688,6 +688,10 @@ jobs:
       fail-fast: ${{ inputs.reduced_ci_mode != 'disabled' }}
       matrix: ${{ fromJson(needs.generate_matrix.outputs.wasm_matrix) }}
     env:
+      EMSCRIPTEN_VERSION: '6.0.9'
+      EM_CACHE: ${{ github.workspace }}/.cache/emscripten
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
       VCPKG_TARGET_TRIPLET: ${{ matrix.vcpkg_target_triplet }}
       VCPKG_HOST_TRIPLET: ${{ matrix.vcpkg_host_triplet }}
       VCPKG_TOOLCHAIN_PATH: ${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
@@ -740,7 +744,29 @@ jobs:
       - name: Setup / Emscripten
         uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
-          version: 6.0.9
+          version: ${{ env.EMSCRIPTEN_VERSION }}
+
+      - name: Activate cached Emscripten
+        shell: bash
+        run: |
+          sdk="$RUNNER_TOOL_CACHE/emsdk/$EMSCRIPTEN_VERSION/$(node -p process.arch)/emsdk-main"
+          "$sdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          source "$sdk/emsdk_env.sh"
+          for name in EMSDK EMSDK_NODE EMSDK_PYTHON SSL_CERT_FILE; do
+            if [[ -n "${!name:-}" ]]; then
+              printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
+            fi
+          done
+          printf '%s\n' "$sdk" "$sdk/upstream/emscripten" "$(dirname "$EMSDK_NODE")" >> "$GITHUB_PATH"
+
+      - name: Restore Emscripten cache
+        id: emscripten-cache
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.EM_CACHE }}
+          key: emscripten-v1-distribution-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-${{ inputs.extension_name }}-${{ matrix.duckdb_arch }}-${{ inputs.artifact_postfix }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: emscripten-v1-distribution-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-${{ inputs.extension_name }}-${{ matrix.duckdb_arch }}-${{ inputs.artifact_postfix }}-
 
       - name: Setup / Rust
         if: ${{ inputs.enable_rust || contains(format(';{0};', inputs.extra_toolchains), ';rust;') }}
@@ -760,11 +786,9 @@ jobs:
         with:
           max-size: 5GB
           evict-old-files: job
-          key: extension-distribution-${{ matrix.duckdb_arch }}-${{ steps.prepare_sources.outputs.duckdb_version }}
+          key: extension-distribution-${{ inputs.extension_name }}-${{ matrix.duckdb_arch }}-emscripten-${{ env.EMSCRIPTEN_VERSION }}-ccache-v2-${{ steps.prepare_sources.outputs.duckdb_version }}
           restore-keys: |
-            ccache-extension-distribution-${{ matrix.duckdb_arch }}-${{ steps.prepare_sources.outputs.duckdb_version }}
-            extension-distribution-${{ matrix.duckdb_arch }}-
-            ccache-extension-distribution-${{ matrix.duckdb_arch }}-
+            extension-distribution-${{ inputs.extension_name }}-${{ matrix.duckdb_arch }}-emscripten-${{ env.EMSCRIPTEN_VERSION }}-ccache-v2-
           save: ${{ inputs.save_cache }}
 
       - name: Setup
@@ -772,6 +796,14 @@ jobs:
 
       - name: Build
         run: python3 "$CI_TOOLS_PATH/scripts/ci_phase.py" build
+
+      - name: Save Emscripten cache
+        if: ${{ success() && inputs.save_cache && steps.emscripten-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.EM_CACHE }}
+          key: ${{ steps.emscripten-cache.outputs.cache-primary-key }}
 
       - name: Test
         run: python3 "$CI_TOOLS_PATH/scripts/ci_phase.py" test
