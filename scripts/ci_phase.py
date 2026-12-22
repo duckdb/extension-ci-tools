@@ -787,8 +787,6 @@ class PhaseRunner:
             "DUCKDB_GIT_VERSION": self.duckdb_ref(),
             "EXTENSION_NAME": self.required("CI_EXTENSION_NAME"),
             "EXTENSION_CANONICAL": self.value("CI_EXTENSION_CANONICAL"),
-            "ENABLE_EXTENSION_AUTOINSTALL": "1",
-            "ENABLE_EXTENSION_AUTOLOADING": "1",
             "DUCKDB_PREBUILT_LIBRARY": self.value("DUCKDB_PREBUILT_LIBRARY"),
             "DUCKDB_PREBUILT_EXTENSIONS": self.value("DUCKDB_PREBUILT_EXTENSIONS"),
         }
@@ -961,8 +959,6 @@ class PhaseRunner:
             "DUCKDB_COMMIT": self.value("DUCKDB_COMMIT"),
             "DUCKDB_PLATFORM": self.architecture,
             "DUCKDB_GIT_VERSION": self.duckdb_ref(),
-            "ENABLE_EXTENSION_AUTOINSTALL": "1",
-            "ENABLE_EXTENSION_AUTOLOADING": "1",
             "EXTENSION_NAME": self.required("CI_EXTENSION_NAME"),
             "EXTENSION_CANONICAL": self.value("CI_EXTENSION_CANONICAL"),
             "LINUX_CI_IN_DOCKER": "1",
