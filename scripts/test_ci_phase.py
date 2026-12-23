@@ -2463,6 +2463,55 @@ class CIPhaseTest(unittest.TestCase):
             self.assertIn("run_extension_autoload_tests.py", str(commands[-1]))
             self.assertEqual(runner.env["CI_USE_TEST_BUNDLE"], "false")
 
+    def test_missing_bundle_without_selected_tests_builds_nothing(self):
+        for selected, builds in (("0", False), ("2", True)):
+            with (
+                self.subTest(selected=selected),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                workspace = Path(directory).resolve()
+                runner = self.bundle_runner(workspace)
+                runner.captured_output = selected
+                (workspace / "downloaded").mkdir()
+                (workspace / "group.cmake").write_text("duckdb_extension_load(quack)\n")
+                runner.env.update(
+                    CI_EXTENSION_ARTIFACT_DIR=str(workspace / "downloaded"),
+                    CI_EXTENSION_CONFIG_PATHS='["group.cmake"]',
+                    CI_LINUX_NATIVE_CONTAINER="true",
+                    CI_TEST_CONFIG='{"test_env_variables": {"SELECT": "tests"}}',
+                )
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    runner.test()
+                command, options = runner.commands[0]
+                self.assertEqual(command[-2:], [str(workspace / "extension_config.cmake"), "linux_amd64"])
+                self.assertEqual(options["extra_env"]["SELECT"], "tests")
+                self.assertEqual("test-runtime.cmake" in str(runner.commands[1:]), builds)
+                self.assertEqual(
+                    "Combined extension tests skipped" in output.getvalue(), not builds
+                )
+
+    def test_selected_tests_are_counted_by_the_duckdb_checkout(self):
+        for helper, expected in (
+            ("return []", False),
+            ("return [{'name': 'quack'}]", True),
+            ("raise RuntimeError('unreadable config')", True),
+        ):
+            with self.subTest(helper=helper), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                script = workspace / "duckdb/scripts/ci/run_extension_autoload_tests.py"
+                script.parent.mkdir(parents=True)
+                script.write_text(
+                    f"def read_extension_configs(repo_root, configs, *, duckdb_platform):\n    {helper}\n"
+                )
+                runner = PhaseRunner(self.environment(directory))
+                self.assertTrue(runner.has_extension_tests())
+                runner.env.update(
+                    CI_EXTENSION_CONFIG_PATHS='["group.cmake"]',
+                    CI_LINUX_NATIVE_CONTAINER="true",
+                )
+                self.assertEqual(runner.has_extension_tests(), expected)
+
     def test_bundle_test_failure_propagates(self):
         with tempfile.TemporaryDirectory() as directory:
             runner = self.bundle_runner(Path(directory))
