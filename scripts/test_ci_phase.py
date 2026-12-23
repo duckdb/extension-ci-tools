@@ -2260,6 +2260,99 @@ class CIPhaseTest(unittest.TestCase):
                 ["v1/linux_amd64/test.duckdb_extension"],
             )
 
+    RESOLUTION_STUB = """macro(duckdb_parse_extension NAME PREFIX)
+    cmake_parse_arguments(${PREFIX} "DONT_BUILD;LOAD_TESTS" "SOURCE_DIR;GIT_URL;GIT_TAG" "" ${ARGN})
+    string(TOLOWER "${NAME}" EXTENSION_NAME_LOWERCASE)
+    set(${PREFIX}_SELECTED TRUE)
+    if(EXTENSION_NAME_LOWERCASE IN_LIST DUCKDB_EXTENSION_NAMES)
+        set(${PREFIX}_SELECTED FALSE)
+    endif()
+endmacro()
+"""
+
+    @unittest.skipUnless(shutil.which("cmake"), "needs cmake")
+    def test_bundle_tests_load_the_extensions_the_configs_build_up_front(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            runner = self.bundle_runner(workspace)
+            resolution = workspace / "duckdb/extension/extension_config_resolution.cmake"
+            resolution.parent.mkdir(parents=True)
+            resolution.write_text(self.RESOLUTION_STUB)
+            (workspace / "deps.cmake").write_text(
+                # evaluated in the build's environment, as the build evaluates it
+                'if("$ENV{EXTENSION_NAME}" STREQUAL "' + runner.env["CI_EXTENSION_NAME"] + '")\n'
+                "    duckdb_extension_load(delta GIT_URL https://github.com/duckdb/duckdb-delta GIT_TAG abc)\n"
+                "else()\n    duckdb_extension_load(spatial GIT_URL x GIT_TAG y)\nendif()\n"
+                "duckdb_extension_load(azure DONT_BUILD)\n"
+            )
+            (workspace / "extension_config.cmake").write_text(
+                "duckdb_extension_load(quack\n    SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}\n    LOAD_TESTS\n)\n"
+                "include(${CMAKE_CURRENT_LIST_DIR}/deps.cmake)\n"
+            )
+            downloaded = workspace / "downloaded-repository"
+            extensions = downloaded / "v1" / "linux_amd64"
+            extensions.mkdir(parents=True)
+            for name in ("quack", "delta", "spatial", "azure"):
+                (extensions / f"{name}.duckdb_extension").write_text(name)
+            runner.env.update(
+                CI_EXTENSION_ARTIFACT_DIR=str(downloaded),
+                CI_LINUX_NATIVE_CONTAINER="true",
+            )
+            # the exporter really runs cmake, which needs the process environment
+            runner.env.update({key: value for key, value in os.environ.items() if key not in runner.env})
+            self.create_prebuilt_archive(
+                workspace / ".ci/duckdb-test/linux_amd64",
+                duckdb_test_artifact_name("linux_amd64"),
+                [
+                    ("duckdb", b"shell"),
+                    ("extension/test/test.duckdb_extension", b"native runner"),
+                ],
+            )
+            runner.test()
+            tests = [
+                command for command, _ in runner.commands if "run_extension_autoload_tests.py" in str(command)
+            ]
+            self.assertEqual(len(tests), 2)
+            built = (workspace / ".ci/test-repository/v1/linux_amd64").resolve()
+            self.assertEqual(
+                tests[0][-1],
+                "--test-flags=--autoloading available --skip-compiled --on-init "
+                f"'LOAD '\"'\"'{built / 'delta.duckdb_extension'}'\"'\"'; LOAD '\"'\"'{built / 'quack.duckdb_extension'}'\"'\"';'",
+            )
+            # the second pass runs as before, with autoloading alone
+            self.assertEqual(tests[1], tests[0][:-1])
+
+    def test_docker_bundle_tests_evaluate_the_configs_in_the_container(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            runner = self.bundle_runner(workspace)
+            resolution = workspace / "duckdb/extension/extension_config_resolution.cmake"
+            resolution.parent.mkdir(parents=True)
+            resolution.write_text(self.RESOLUTION_STUB)
+            (workspace / "extension_config.cmake").write_text("duckdb_extension_load(quack LOAD_TESTS)\n")
+            exporter = workspace / "extension-ci-tools/scripts/export_built_extensions.cmake"
+            exporter.parent.mkdir(parents=True)
+            exporter.write_text("")
+            calls = []
+
+            def evaluate(command, **kwargs):
+                calls.append(command)
+                output = next(argument for argument in command if argument.startswith("-DOUTPUT_FILE="))
+                assert output.startswith("-DOUTPUT_FILE=/duckdb_build_dir/")
+                (runner.workspace / ".ci/built-extensions.json").write_text('["quack"]')
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with mock.patch("ci_phase.subprocess.run", side_effect=evaluate):
+                # the runner's workspace is resolved (on Windows a long path where the temp dir is a short one)
+                names = runner.configured_extensions(
+                    lambda path: runner.docker_path(path.relative_to(runner.workspace).as_posix()), True
+                )
+            self.assertEqual(names, {"quack"})
+            self.assertEqual(calls[0][:2], ["docker", "run"])
+            self.assertIn("--env-file=docker_env.txt", calls[0])
+            self.assertIn("-DEXTENSION_CONFIGS=/duckdb_build_dir/extension_config.cmake", calls[0])
+            self.assertEqual(calls[0][-1], "/duckdb_build_dir/extension-ci-tools/scripts/export_built_extensions.cmake")
+
     def test_merged_artifacts_run_once_with_native_bundle_and_preserve_other_extensions(
         self,
     ):
@@ -2543,6 +2636,17 @@ class CIPhaseTest(unittest.TestCase):
                 )
                 self.assertEqual((workspace / ".ci/test-runtime.cmake").read_text(), "")
                 self.assertEqual(runner.env["CI_USE_TEST_BUNDLE"], "false")
+                self.assertIn("USE_MERGED_VCPKG_MANIFEST=1", source_build)
+                vcpkg = workspace.resolve() / ".ci/vcpkg-test-runtime"
+                if native == "true" or platform == "windows":
+                    checkout = commands.index(["git", "checkout", "pin"])
+                    self.assertLess(checkout, commands.index(source_build))
+                    self.assertEqual(
+                        Path(runner.env["VCPKG_TOOLCHAIN_PATH"]).resolve(),
+                        (vcpkg / "scripts/buildsystems/vcpkg.cmake").resolve(),
+                    )
+                else:
+                    self.assertNotIn(["git", "checkout", "pin"], commands)
 
     def test_nested_docker_workspace_runs_bundled_and_source_fallback_tests(self):
         for source in ("workflow", "disabled"):
