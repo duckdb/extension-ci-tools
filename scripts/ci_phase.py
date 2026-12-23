@@ -325,6 +325,7 @@ class PhaseRunner:
         self,
         command: Sequence[str],
         *,
+        extra_env: Mapping[str, str] | None = None,
         cwd: Path | None = None,
     ) -> str:
         print(f"+ {format_command(command)}", flush=True)
@@ -332,7 +333,7 @@ class PhaseRunner:
             command,
             check=True,
             cwd=cwd or self.workspace,
-            env=self.subprocess_environment(),
+            env=self.subprocess_environment(extra_env),
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -1292,6 +1293,12 @@ class PhaseRunner:
         if self.prepare_test_bundle():
             self.set_environment("CI_USE_TEST_BUNDLE", "true")
             self._run_bundle_tests()
+        elif not self.has_extension_tests():
+            print(
+                "Combined extension tests skipped: the extension configs select no SQL "
+                "tests, so DuckDB is not built for them.",
+                flush=True,
+            )
         else:
             self.set_environment("DUCKDB_PREBUILT_LIBRARY", "")
             self.set_environment("DUCKDB_PREBUILT_EXTENSIONS", "")
@@ -1316,6 +1323,31 @@ class PhaseRunner:
                     ["make", *targets], extra_env=self.build_environment()
                 )
             self._run_bundle_tests()
+
+    def has_extension_tests(self) -> bool:
+        """Whether the extension configs select SQL tests, or DuckDB's test helper cannot tell."""
+        if self.platform == "linux" and not self.enabled("CI_LINUX_NATIVE_CONTAINER"):
+            return True
+        # Without config paths, the tests are the ones in the test directory of the extension
+        if not json.loads(self.value("CI_EXTENSION_CONFIG_PATHS", "[]")):
+            return True
+        environment = self.build_environment()
+        environment.update(test_environment(self.value("CI_TEST_CONFIG", "{}")))
+        count = (
+            "import sys; from pathlib import Path; "
+            "from scripts.ci.run_extension_autoload_tests import read_extension_configs; "
+            "print(len(read_extension_configs(Path.cwd(), sys.argv[1], duckdb_platform=sys.argv[2])))"
+        )
+        config = self.workspace / "extension_config.cmake"
+        try:
+            selected = self.capture(
+                [sys.executable, "-c", count, str(config), self.architecture],
+                extra_env=environment,
+                cwd=self.workspace / "duckdb",
+            )
+        except subprocess.CalledProcessError:
+            return True
+        return selected != "0"
 
     def prepare_test_repository(self) -> Path:
         build_dir = self.workspace / "build" / self.required("CI_BUILD_TYPE")
